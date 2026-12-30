@@ -1,10 +1,19 @@
 # social/urls.py  ->  /api/social/...
-from django.urls import path
+from django.http import HttpResponse
+from django.urls import path, re_path
 from . import views as v
 from . import views_admin as a
 from . import views_extra as x
 
+
+
+def health(request):
+    """Keep-alive ping: no database, no auth, no DRF."""
+    return HttpResponse("ok", content_type="text/plain")
+
+
 urlpatterns = [
+    re_path(r"^health/?$", health),   # /api/social/health  (slash ho ya na ho)
     # ---- profile / follow / search
     path("me/", v.me),
     path("u/<str:username>/", v.public_profile),
