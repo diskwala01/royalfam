@@ -355,16 +355,67 @@ def terms(request):
 <h2>Contact</h2><p><a href="mailto:{email}">{email}</a></p>""")
 
 
+def privacy(request):
+    """Privacy policy + data safety page (Google Play listing)."""
+    name, email = _owner()
+    return _page("Privacy Policy and Data Safety", f"""
+<h1>RoyalFam Privacy Policy and Data Safety</h1>
+<p>RoyalFam is operated by {name}. Last updated: 2 January 2027.</p>
+
+<h2>Data we collect</h2><ul>
+<li><b>Account:</b> email, username, password (stored only as a hash).</li>
+<li><b>Profile (optional):</b> display name, photo, bio, mobile number.</li>
+<li><b>Content:</b> videos, photos, stories, titles, descriptions and comments.</li>
+<li><b>Activity:</b> likes, follows, saves, blocks, reports, views and watch time.</li>
+<li><b>Technical:</b> IP address, and approximate country derived from your connection.</li>
+<li><b>Money:</b> coin and subscription history, payment order IDs, and the UPI or bank details you enter for withdrawals.</li></ul>
+
+<h2>Why we use it</h2>
+<p>To run your account and show content, send verification codes, process payments and withdrawals,
+count views and creator earnings, prevent fraud and abuse, and moderate content.</p>
+
+<h2>Who processes it</h2>
+<p>We do not sell your data. These providers process it to run the service:</p><ul>
+<li>Render (server hosting)</li><li>Cloudflare R2 (photo and video storage)</li>
+<li>Brevo (verification emails)</li><li>Razorpay (payments; card and bank checkout details are handled by Razorpay)</li></ul>
+<p>Your public profile and public posts are visible to others. We may disclose data when the law requires it.</p>
+
+<h2>Security</h2>
+<p>Data is sent over HTTPS. No system is completely secure.</p>
+
+<h2>Deletion and retention</h2>
+<p>You can delete your account in the app or on the <a href="/delete-account/">account deletion page</a>.
+We keep data while your account is active. After deletion, limited records may remain in server logs,
+backups, or where the law requires us to keep them.</p>
+
+<h2>Your choices</h2>
+<p>You can edit your profile, delete your posts, or ask us for access, correction or deletion of your data.</p>
+
+<h2>Children</h2><p>RoyalFam is not for anyone under 13.</p>
+<h2>Changes</h2><p>We will post any change to this policy on this page.</p>
+<h2>Contact</h2><p><a href="mailto:{email}">{email}</a></p>""")
+
+
 @require_http_methods(["GET", "POST"])
 def delete_account_page(request):
     """Web account deletion (required by Google Play): email -> OTP -> delete."""
     token = f'<input type="hidden" name="csrfmiddlewaretoken" value="{get_token(request)}">'
     email = str(request.POST.get("email") or "").strip().lower()
     code = str(request.POST.get("otp") or "").strip()
+    name, support = _owner()
     email_form = f"""<h1>Delete your RoyalFam account</h1>
-<p>This permanently deletes your profile, posts, stories, files, coins and earnings. It cannot be undone.
-Withdraw any balance first.</p><form method="post">{token}
-<input type="email" name="email" placeholder="Your account email" required><button>Send code</button></form>"""
+<p>RoyalFam is operated by {name}. You can delete your account here without installing the app.</p>
+<h2>Steps</h2><ol><li>Enter your account email.</li><li>Enter the 6 digit code we send you.</li>
+<li>Your account is deleted immediately.</li></ol>
+<form method="post">{token}
+<input type="email" name="email" placeholder="Your account email" required><button>Send code</button></form>
+<h2>What gets deleted</h2><p>Your account, profile, posts, stories, uploaded files, comments, likes,
+follows, coins and earnings. This cannot be undone, so withdraw any balance first.
+Deletion is not possible while a withdrawal is pending.</p>
+<h2>What may be kept</h2><p>Limited records may remain in server logs, backups, or where the law requires it.</p>
+<h2>Need help?</h2><p>If you cannot receive the code or your account is blocked, email
+<a href="mailto:{support}">{support}</a> from your account email and ask for deletion.</p>
+<p><a href="/privacy/">Privacy Policy and Data Safety</a></p>"""
     code_form = f"""<h1>Enter the code</h1><p>If an account exists for that email, a 6 digit code was sent.</p>
 <form method="post">{token}<input type="hidden" name="email" value="{escape(email)}">
 <input name="otp" inputmode="numeric" maxlength="6" placeholder="6 digit code" required>

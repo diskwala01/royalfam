@@ -12,5 +12,6 @@ urlpatterns = [
     path("app/", views_auth.app_page),
     path("terms/", views_auth.terms),
     path("delete-account/", views_auth.delete_account_page),
+    path("privacy/", views_auth.privacy),
     path("", views_auth.health),
 ]
