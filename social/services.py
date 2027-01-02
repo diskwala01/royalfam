@@ -1,6 +1,7 @@
 # social/services.py - business logic (coins, payments, views, monetization)
 import hashlib
 import hmac
+import logging
 import os
 import re
 from datetime import timedelta
@@ -15,7 +16,7 @@ from django.utils import timezone
 
 from .models import (
     SocialSettings, Profile, Channel, MonetizationApplication, Post, PostView, Follow,
-    CoinTransaction, PaymentOrder, Subscription, Notification, ExclusiveUnlock, Withdrawal, CoinWithdrawal, Block, Hashtag,
+    CoinTransaction, PaymentOrder, Subscription, Notification, ExclusiveUnlock, Withdrawal, CoinWithdrawal, Block, Hashtag, Like, Comment,
 )
 
 User = get_user_model()
@@ -408,3 +409,48 @@ def notify_mentions(actor, text, data, where="a post", old_text=""):
         query |= Q(username__iexact=n)
     for user in User.objects.filter(query, is_active=True).exclude(pk=actor.pk).exclude(pk__in=hidden):
         notify(user, "mention", f"{actor.username} mentioned you in {where}", data)
+
+
+# ----------------------------------------------------------------------
+# account deletion
+# ----------------------------------------------------------------------
+def delete_user_files(user_id):
+    """Best effort removal of the user's uploads from R2."""
+    env = os.environ
+    if not all(env.get(k) for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")):
+        return
+    try:
+        import boto3
+
+        client = boto3.client(
+            "s3", endpoint_url=f"https://{env['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+            aws_access_key_id=env["R2_ACCESS_KEY_ID"], aws_secret_access_key=env["R2_SECRET_ACCESS_KEY"],
+            region_name="auto")
+        bucket = env.get("R2_BUCKET_NAME", "royalfam")
+        for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"uploads/{user_id}/"):
+            keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+            if keys:
+                client.delete_objects(Bucket=bucket, Delete={"Objects": keys})
+    except Exception:  # account deletion must not fail because storage is down
+        logging.getLogger(__name__).exception("Could not delete files of user %s", user_id)
+
+
+def delete_account(user):
+    if user.is_superuser:
+        raise BadRequest("Admin accounts cannot be deleted here")
+    if (Withdrawal.objects.filter(user=user, status="pending").exists()
+            or CoinWithdrawal.objects.filter(user=user, status="pending").exists()):
+        raise BadRequest("You have a pending withdrawal. Delete your account after it is processed.")
+    user_id = user.pk
+    with transaction.atomic():
+        friends = list(User.objects.filter(
+            Q(follower_set__follower=user) | Q(following_set__following=user)).distinct())
+        post_ids = set(Like.objects.filter(user=user).values_list("post_id", flat=True))
+        post_ids |= set(Comment.objects.filter(user=user).values_list("post_id", flat=True))
+        PostView.objects.filter(user=user).delete()
+        user.delete()
+        recount_follow(*friends)
+        for post in Post.objects.filter(pk__in=post_ids):
+            Post.objects.filter(pk=post.pk).update(
+                likes_count=post.likes.count(), comments_count=post.comments.filter(is_deleted=False).count())
+    delete_user_files(user_id)

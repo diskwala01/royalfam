@@ -10,5 +10,7 @@ urlpatterns = [
     path("p/<str:short_code>/", views_auth.share_page),
     path("u/<str:username>/", views_auth.share_profile),
     path("app/", views_auth.app_page),
+    path("terms/", views_auth.terms),
+    path("delete-account/", views_auth.delete_account_page),
     path("", views_auth.health),
 ]

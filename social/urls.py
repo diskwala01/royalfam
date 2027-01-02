@@ -4,6 +4,7 @@ from django.urls import path, re_path
 from . import views as v
 from . import views_admin as a
 from . import views_extra as x
+from . import views_auth as acc
 
 
 
@@ -23,6 +24,11 @@ urlpatterns = [
     path("u/<str:username>/following/", v.following_list),
     path("u/<str:username>/report/", v.report_user),
     path("search/", v.search),
+
+    # ---- account
+    path("me/otp/", acc.send_my_otp),
+    path("me/username/", acc.change_username),
+    path("me/delete/", acc.delete_my_account),
 
     # ---- stories / block / saved / hashtags / analytics
     path("stories/", x.stories),

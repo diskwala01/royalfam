@@ -1,4 +1,5 @@
-# social/views_auth.py - signup/login OTP, upload presign, earnings withdrawal, share page
+# social/views_auth.py - signup/login OTP, username change, account delete, upload presign,
+# earnings withdrawal, share pages, terms page
 import logging
 import os
 import re
@@ -11,19 +12,22 @@ import requests
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError
 from django.db.models import F
 from django.http import HttpResponse, JsonResponse
+from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.html import escape
+from django.views.decorators.http import require_http_methods
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 
 from . import services as svc
 from .models import Post, SocialSettings
@@ -261,3 +265,128 @@ def app_page(request):
     if url:
         return _landing("Join me on RoyalFam", "", escape(url), button="Download the app")
     return _landing("Join me on RoyalFam", "", "#", button="Coming soon")
+
+
+# ====================================================================
+# ACCOUNT: change username, delete account, terms page
+# ====================================================================
+class SecureThrottle(UserRateThrottle):
+    scope = "secure"
+
+
+def identity_ok(user, data):
+    """The person proves who they are with the password OR an email OTP."""
+    password, otp = data.get("password"), data.get("otp")
+    if password:
+        return user.check_password(str(password))
+    if otp:
+        return consume_otp(user, otp)
+    return False
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([SecureThrottle])
+def send_my_otp(request):
+    return issue_otp(request.user) or Response({"message": "OTP sent to your email"})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([SecureThrottle])
+def change_username(request):
+    name = str(request.data.get("username") or "").strip()
+    user = request.user
+    if not re.match(r"^[A-Za-z0-9_.]{3,30}$", name):
+        return err("Username: 3-30 letters, numbers, _ or .")
+    if name == user.username:
+        return err("This is already your username")
+    if User.objects.filter(username__iexact=name).exclude(pk=user.pk).exists():
+        return err("Username already taken")
+    if not identity_ok(user, request.data):
+        return err("Wrong password or OTP")
+    user.username = name
+    try:
+        user.save(update_fields=["username"])
+    except IntegrityError:
+        return err("Username already taken")
+    return Response({"username": name})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([SecureThrottle])
+def delete_my_account(request):
+    if not identity_ok(request.user, request.data):
+        return err("Wrong password or OTP")
+    try:
+        svc.delete_account(request.user)
+    except svc.BadRequest as e:
+        return err(str(e))
+    return Response({"message": "Your account has been deleted"})
+
+
+# ---------------------------------------------------------------- public web pages
+def _page(title, body):
+    return HttpResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} - RoyalFam</title>
+<style>body{{font-family:system-ui,sans-serif;max-width:720px;margin:0 auto;padding:24px;line-height:1.6;color:#111}}
+h1{{font-size:26px}}h2{{font-size:18px;margin-top:28px}}input,button{{font-size:16px;padding:12px;width:100%;
+box-sizing:border-box;margin:6px 0;border-radius:8px;border:1px solid #ccc}}button{{background:#0095F6;color:#fff;border:0}}</style>
+</head><body>{body}</body></html>""")
+
+
+def _owner():
+    return (escape(os.environ.get("DEVELOPER_NAME", "Trending dev")),
+            escape(os.environ.get("SUPPORT_EMAIL", "royalfam.app@gmail.com")))
+
+
+def terms(request):
+    name, email = _owner()
+    return _page("Terms of Use", f"""
+<h1>RoyalFam Terms of Use</h1><p>By creating an account you agree to these terms. The service is operated by {name}. You must be at least 13.</p>
+<h2>Not allowed</h2><ul><li>Sexual content, nudity, or anything that exploits or endangers children.</li>
+<li>Violence, hate, harassment, bullying, threats or dangerous acts.</li>
+<li>Content you do not have the right to share (copyright).</li>
+<li>Spam, scams, impersonation, fake views, likes or followers.</li><li>Anything illegal.</li></ul>
+<h2>Moderation</h2><p>You can report content and users and block accounts. We may remove content, suspend monetization or ban accounts that break these terms.</p>
+<h2>Your content</h2><p>You keep ownership. You give us permission to store, display and distribute it within RoyalFam so the service works.</p>
+<h2>Coins, subscriptions and earnings</h2><p>Coins have no value outside the rules shown in the app. Earnings from fake or invalid activity can be withheld. Prices and monetization rules can change.</p>
+<h2>Contact</h2><p><a href="mailto:{email}">{email}</a></p>""")
+
+
+@require_http_methods(["GET", "POST"])
+def delete_account_page(request):
+    """Web account deletion (required by Google Play): email -> OTP -> delete."""
+    token = f'<input type="hidden" name="csrfmiddlewaretoken" value="{get_token(request)}">'
+    email = str(request.POST.get("email") or "").strip().lower()
+    code = str(request.POST.get("otp") or "").strip()
+    email_form = f"""<h1>Delete your RoyalFam account</h1>
+<p>This permanently deletes your profile, posts, stories, files, coins and earnings. It cannot be undone.
+Withdraw any balance first.</p><form method="post">{token}
+<input type="email" name="email" placeholder="Your account email" required><button>Send code</button></form>"""
+    code_form = f"""<h1>Enter the code</h1><p>If an account exists for that email, a 6 digit code was sent.</p>
+<form method="post">{token}<input type="hidden" name="email" value="{escape(email)}">
+<input name="otp" inputmode="numeric" maxlength="6" placeholder="6 digit code" required>
+<button>Delete my account permanently</button></form>"""
+    if request.method == "GET" or not email:
+        return _page("Delete account", email_form)
+
+    ip = svc.client_ip(request)
+    tries = cache.get_or_set(f"del:{ip}", 0, 3600)
+    if tries >= 20:
+        return _page("Delete account", "<p>Too many attempts. Please try again in an hour.</p>")
+    cache.set(f"del:{ip}", tries + 1, 3600)
+
+    user = User.objects.filter(email=email, is_active=True).first()
+    if not code:
+        if user:
+            issue_otp(user)
+        return _page("Delete account", code_form)
+    if not user or not consume_otp(user, code):
+        return _page("Delete account", "<p>Invalid or expired code.</p>" + code_form)
+    try:
+        svc.delete_account(user)
+    except svc.BadRequest as e:
+        return _page("Delete account", f"<p>{escape(str(e))}</p>")
+    return _page("Delete account", "<h1>Account deleted</h1><p>Your account and data have been removed.</p>")
